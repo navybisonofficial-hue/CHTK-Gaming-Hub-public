@@ -9,7 +9,6 @@ import MerchScreen from "@/screens/MerchScreen";
 import PodcastsScreen from "@/screens/PodcastsScreen";
 import MoreScreen from "@/screens/MoreScreen";
 import { useTheme } from "@/hooks/useTheme";
-import { useScreenOptions } from "@/hooks/useScreenOptions";
 import { HeaderTitle } from "@/components/HeaderTitle";
 
 export type MainTabParamList = {
@@ -24,13 +23,24 @@ const Tab = createBottomTabNavigator<MainTabParamList>();
 
 export default function MainTabNavigator() {
   const { theme, isDark } = useTheme();
-  const screenOptions = useScreenOptions();
 
   return (
     <Tab.Navigator
       initialRouteName="HomeTab"
       screenOptions={{
-        ...screenOptions,
+        headerTitleAlign: "center",
+        headerTransparent: true,
+        headerTintColor: theme.text,
+        headerStyle: {
+          backgroundColor: Platform.select({
+            ios: "transparent",
+            android: theme.backgroundRoot,
+            web: theme.backgroundRoot,
+          }),
+        },
+        sceneStyle: {
+          backgroundColor: theme.backgroundRoot,
+        },
         tabBarActiveTintColor: theme.tabIconSelected,
         tabBarInactiveTintColor: theme.tabIconDefault,
         tabBarStyle: {
