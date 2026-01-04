@@ -1,22 +1,19 @@
 import React from "react";
 import { View, StyleSheet, Image } from "react-native";
-
 import { ThemedText } from "@/components/ThemedText";
 import { Spacing } from "@/constants/theme";
 
-interface HeaderTitleProps {
-  title: string;
-}
-
-export function HeaderTitle({ title }: HeaderTitleProps) {
+export function HeaderTitle() {
   return (
     <View style={styles.container}>
       <Image
         source={require("../../assets/images/icon.png")}
-        style={styles.icon}
+        style={styles.logo}
         resizeMode="contain"
       />
-      <ThemedText style={styles.title}>{title}</ThemedText>
+      <ThemedText type="h4" style={styles.title}>
+        CHTK
+      </ThemedText>
     </View>
   );
 }
@@ -25,15 +22,14 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "flex-start",
+    gap: Spacing.sm,
   },
-  icon: {
+  logo: {
     width: 28,
     height: 28,
-    marginRight: Spacing.sm,
+    borderRadius: 6,
   },
   title: {
-    fontSize: 17,
-    fontWeight: "600",
+    letterSpacing: 1,
   },
 });
