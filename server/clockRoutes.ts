@@ -68,10 +68,10 @@ function checkPassword(password: string, stored: string) {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-async function issueSession(user: UserRow) {
+async function issueSession(user: UserRow, database: typeof pool = pool) {
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + SESSION_HOURS * 60 * 60 * 1000);
-  await pool.query(
+  await database.query(
     `INSERT INTO clock_sessions (token_hash, user_id, expires_at)
      VALUES ($1, $2, $3)`,
     [hashToken(token), user.id, expiresAt],
@@ -89,27 +89,29 @@ async function issueSession(user: UserRow) {
   };
 }
 
-async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
-  try {
-    const header = req.header("authorization") || "";
-    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-    if (!token) return sendError(res, 401, "Sign in to continue.");
-    const result = await pool.query<UserRow>(
-      `SELECT u.id, u.username, u.display_name AS "displayName", u.role,
-              u.is_active AS "isActive",
-              u.must_change_password AS "mustChangePassword"
-       FROM clock_sessions s
-       JOIN clock_users u ON u.id = s.user_id
-       WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.is_active = true`,
-      [hashToken(token)],
-    );
-    const user = result.rows[0];
-    if (!user) return sendError(res, 401, "Your session expired. Sign in again.");
-    req.clockUser = user;
-    return next();
-  } catch {
-    return sendError(res, 500, "Unable to verify your session.");
-  }
+function createRequireAuth(database: typeof pool) {
+  return async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const header = req.header("authorization") || "";
+      const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+      if (!token) return sendError(res, 401, "Sign in to continue.");
+      const result = await database.query<UserRow>(
+        `SELECT u.id, u.username, u.display_name AS "displayName", u.role,
+                u.is_active AS "isActive",
+                u.must_change_password AS "mustChangePassword"
+         FROM clock_sessions s
+         JOIN clock_users u ON u.id = s.user_id
+         WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.is_active = true`,
+        [hashToken(token)],
+      );
+      const user = result.rows[0];
+      if (!user) return sendError(res, 401, "Your session expired. Sign in again.");
+      req.clockUser = user;
+      return next();
+    } catch {
+      return sendError(res, 500, "Unable to verify your session.");
+    }
+  };
 }
 
 function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
@@ -145,12 +147,12 @@ function validateAccountInput(
   return { username, displayName, password };
 }
 
-async function seedMasks() {
-  const { rows } = await pool.query<{ count: string }>(
+async function seedMasks(database: typeof pool = pool) {
+  const { rows } = await database.query<{ count: string }>(
     "SELECT COUNT(*)::text AS count FROM clock_masks",
   );
   if (Number(rows[0]?.count) > 0) return;
-  await pool.query(
+  await database.query(
     `INSERT INTO clock_masks (label, sort_order)
      SELECT label, position::integer
      FROM unnest($1::text[]) WITH ORDINALITY AS defaults(label, position)
@@ -159,10 +161,12 @@ async function seedMasks() {
   );
 }
 
-export function registerClockRoutes(app: Express) {
+export function registerClockRoutes(app: Express, database: typeof pool = pool) {
+  const requireAuth = createRequireAuth(database);
+
   app.get("/api/clock/status", async (_req, res) => {
     try {
-      const { rows } = await pool.query<{ needsSetup: boolean }>(
+      const { rows } = await database.query<{ needsSetup: boolean }>(
         `SELECT NOT EXISTS (
            SELECT 1 FROM clock_users WHERE role = 'admin' AND is_active = true
          ) AS "needsSetup"`,
@@ -189,7 +193,7 @@ export function registerClockRoutes(app: Express) {
     }
     const account = validateAccountInput(req.body || {});
     if (!("username" in account)) return sendError(res, 400, account.error);
-    const client = await pool.connect();
+    const client = await database.connect();
     try {
       await client.query("BEGIN");
       await client.query("LOCK TABLE clock_users IN SHARE ROW EXCLUSIVE MODE");
@@ -208,7 +212,7 @@ export function registerClockRoutes(app: Express) {
         [account.username, account.displayName, hashPassword(account.password)],
       );
       await client.query("COMMIT");
-      res.status(201).json(await issueSession(rows[0]));
+      res.status(201).json(await issueSession(rows[0], database));
     } catch (error) {
       await client.query("ROLLBACK");
       if ((error as { code?: string }).code === "23505") {
@@ -224,7 +228,7 @@ export function registerClockRoutes(app: Express) {
     const username = typeof req.body?.username === "string" ? req.body.username.trim().toLowerCase() : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     try {
-      const { rows } = await pool.query<UserRow & { passwordHash: string }>(
+      const { rows } = await database.query<UserRow & { passwordHash: string }>(
         `SELECT id, username, display_name AS "displayName", role, is_active AS "isActive",
                 must_change_password AS "mustChangePassword", password_hash AS "passwordHash"
          FROM clock_users WHERE username = $1 LIMIT 1`,
@@ -234,8 +238,8 @@ export function registerClockRoutes(app: Express) {
       if (!user || !user.isActive || !checkPassword(password, user.passwordHash)) {
         return sendError(res, 401, "Username or password is incorrect.");
       }
-      await pool.query("DELETE FROM clock_sessions WHERE expires_at <= NOW()");
-      res.json(await issueSession(user));
+      await database.query("DELETE FROM clock_sessions WHERE expires_at <= NOW()");
+      res.json(await issueSession(user, database));
     } catch {
       sendError(res, 500, "Unable to sign in.");
     }
@@ -243,7 +247,7 @@ export function registerClockRoutes(app: Express) {
 
   app.post("/api/clock/logout", requireAuth, async (req: AuthRequest, res) => {
     const token = (req.header("authorization") || "").slice(7);
-    await pool.query("DELETE FROM clock_sessions WHERE token_hash = $1", [hashToken(token)]);
+    await database.query("DELETE FROM clock_sessions WHERE token_hash = $1", [hashToken(token)]);
     res.sendStatus(204);
   });
 
@@ -258,14 +262,14 @@ export function registerClockRoutes(app: Express) {
       return sendError(res, 400, "New password must be at least 12 characters.");
     }
     try {
-      const { rows } = await pool.query<{ passwordHash: string }>(
+      const { rows } = await database.query<{ passwordHash: string }>(
         "SELECT password_hash AS \"passwordHash\" FROM clock_users WHERE id = $1",
         [req.clockUser!.id],
       );
       if (!req.clockUser!.mustChangePassword && !checkPassword(currentPassword, rows[0]?.passwordHash || "")) {
         return sendError(res, 403, "Current password is incorrect.");
       }
-      await pool.query(
+      await database.query(
         "UPDATE clock_users SET password_hash = $1, must_change_password = false WHERE id = $2",
         [hashPassword(newPassword), req.clockUser!.id],
       );
@@ -277,9 +281,9 @@ export function registerClockRoutes(app: Express) {
 
   app.get("/api/clock/masks", requireAuth, async (req: AuthRequest, res) => {
     try {
-      await seedMasks();
+      await seedMasks(database);
       const includeHidden = req.query.all === "true" && req.clockUser?.role === "admin";
-      const { rows } = await pool.query<MaskRow>(
+      const { rows } = await database.query<MaskRow>(
         `SELECT id, label, is_active AS "isActive", sort_order AS "sortOrder"
          FROM clock_masks WHERE ($1::boolean OR is_active = true) ORDER BY sort_order, label`,
         [includeHidden],
@@ -294,7 +298,7 @@ export function registerClockRoutes(app: Express) {
     const label = typeof req.body?.label === "string" ? req.body.label.trim() : "";
     if (label.length < 2 || label.length > 80) return sendError(res, 400, "Choice must be 2–80 characters.");
     try {
-      const { rows } = await pool.query<MaskRow>(
+      const { rows } = await database.query<MaskRow>(
         `INSERT INTO clock_masks (label, sort_order)
          VALUES ($1, COALESCE((SELECT MAX(sort_order) + 1 FROM clock_masks), 0))
          RETURNING id, label, is_active AS "isActive", sort_order AS "sortOrder"`,
@@ -309,7 +313,7 @@ export function registerClockRoutes(app: Express) {
 
   app.patch("/api/clock/masks/:id", requireAuth, requireAdmin, async (req, res) => {
     try {
-      const { rows } = await pool.query<MaskRow>(
+      const { rows } = await database.query<MaskRow>(
         `UPDATE clock_masks SET is_active = $1 WHERE id = $2
          RETURNING id, label, is_active AS "isActive", sort_order AS "sortOrder"`,
         [req.body?.isActive === true, req.params.id],
@@ -326,7 +330,7 @@ export function registerClockRoutes(app: Express) {
     const maskId = typeof req.body?.maskId === "string" ? req.body.maskId : "";
     if (!maskId) return sendError(res, 400, "Choose a clock-in option.");
     try {
-      const { rows } = await pool.query(
+      const { rows } = await database.query(
         `INSERT INTO clock_entries (user_id, mask_id, mask_label)
          SELECT $1, id, label FROM clock_masks WHERE id = $2 AND is_active = true
          RETURNING id, user_id AS "userId", mask_id AS "maskId", mask_label AS "maskLabel",
@@ -343,7 +347,7 @@ export function registerClockRoutes(app: Express) {
 
   app.post("/api/clock/clock-out", requireAuth, async (req: AuthRequest, res) => {
     try {
-      const { rows } = await pool.query(
+      const { rows } = await database.query(
         `UPDATE clock_entries SET clock_out_at = NOW(), updated_at = NOW()
          WHERE user_id = $1 AND clock_out_at IS NULL
          RETURNING id, user_id AS "userId", mask_label AS "maskLabel",
@@ -381,7 +385,7 @@ export function registerClockRoutes(app: Express) {
     const limitClause = dateFiltered ? "" : "LIMIT $5";
     if (!dateFiltered) parameters.push(limit);
     try {
-      const { rows } = await pool.query(
+      const { rows } = await database.query(
         `SELECT e.id, e.user_id AS "userId", u.display_name AS "displayName",
                 u.username, e.mask_id AS "maskId", e.mask_label AS "maskLabel",
                 e.clock_in_at AS "clockInAt", e.clock_out_at AS "clockOutAt"
@@ -408,7 +412,7 @@ export function registerClockRoutes(app: Express) {
       return sendError(res, 400, "The date-range start must be earlier than its end.");
     }
     try {
-      const { rows } = await pool.query<{
+      const { rows } = await database.query<{
         displayName: string;
         maskLabel: string;
         clockInAt: Date;
@@ -452,7 +456,7 @@ export function registerClockRoutes(app: Express) {
 
   app.get("/api/clock/entries/:id/history", requireAuth, requireAdmin, async (req, res) => {
     try {
-      const { rows } = await pool.query(
+      const { rows } = await database.query(
         `SELECT c.id, c.entry_id AS "entryId", c.admin_id AS "adminId",
                 c.admin_username AS "adminUsername", c.admin_display_name AS "adminDisplayName",
                 c.before_values AS "beforeValues", c.after_values AS "afterValues",
@@ -470,7 +474,7 @@ export function registerClockRoutes(app: Express) {
 
   app.get("/api/clock/users", requireAuth, requireAdmin, async (_req, res) => {
     try {
-      const { rows } = await pool.query<UserRow>(
+      const { rows } = await database.query<UserRow>(
         `SELECT id, username, display_name AS "displayName", role, is_active AS "isActive",
                 must_change_password AS "mustChangePassword"
          FROM clock_users ORDER BY created_at DESC`,
@@ -486,7 +490,7 @@ export function registerClockRoutes(app: Express) {
     if (!("username" in account)) return sendError(res, 400, account.error);
     const role = req.body.role === "admin" ? "admin" : "staff";
     try {
-      const { rows } = await pool.query<UserRow>(
+      const { rows } = await database.query<UserRow>(
         `INSERT INTO clock_users (username, display_name, role, password_hash, must_change_password)
          VALUES ($1, $2, $3, $4, true)
          RETURNING id, username, display_name AS "displayName", role, is_active AS "isActive",
@@ -510,7 +514,7 @@ export function registerClockRoutes(app: Express) {
       return sendError(res, 400, "Temporary password must be at least 12 characters.");
     }
     try {
-      const current = await pool.query<UserRow>(
+      const current = await database.query<UserRow>(
         `SELECT id, username, display_name AS "displayName", role, is_active AS "isActive",
                 must_change_password AS "mustChangePassword"
          FROM clock_users WHERE id = $1`,
@@ -521,13 +525,13 @@ export function registerClockRoutes(app: Express) {
       const demoting = user.role === "admin" && role === "staff";
       const disabling = user.role === "admin" && isActive === false;
       if ((demoting || disabling) && user.isActive) {
-        const { rows } = await pool.query<{ count: string }>(
+        const { rows } = await database.query<{ count: string }>(
           `SELECT COUNT(*)::text AS count FROM clock_users
            WHERE role = 'admin' AND is_active = true`,
         );
         if (Number(rows[0]?.count) <= 1) return sendError(res, 409, "Keep at least one active administrator.");
       }
-      const updated = await pool.query<UserRow>(
+      const updated = await database.query<UserRow>(
         `UPDATE clock_users
          SET role = COALESCE($1, role),
              is_active = COALESCE($2, is_active),
@@ -546,7 +550,7 @@ export function registerClockRoutes(app: Express) {
         ],
       );
       if (password !== undefined || isActive === false) {
-        await pool.query("DELETE FROM clock_sessions WHERE user_id = $1", [req.params.id]);
+        await database.query("DELETE FROM clock_sessions WHERE user_id = $1", [req.params.id]);
       }
       res.json(updated.rows[0]);
     } catch {
@@ -572,7 +576,7 @@ export function registerClockRoutes(app: Express) {
     let transactionStarted = false;
     let clientReleased = false;
     try {
-      client = await pool.connect();
+      client = await database.connect();
       await client.query("BEGIN");
       transactionStarted = true;
       const current = await client.query<{
