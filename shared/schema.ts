@@ -1,4 +1,31 @@
 import { z } from "zod";
+import {
+  boolean,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  varchar,
+} from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { createInsertSchema } from "drizzle-zod";
+
+export const users = pgTable("users", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  username: text("username").notNull().unique(),
+  password: text("password").notNull(),
+});
+
+export const insertUserSchema = createInsertSchema(users).pick({
+  username: true,
+  password: true,
+});
+
+export type InsertUser = z.infer<typeof insertUserSchema>;
+export type User = typeof users.$inferSelect;
 
 export const LiveStreamSchema = z.object({
   id: z.string(),
@@ -82,3 +109,71 @@ export type PodcastEpisode = z.infer<typeof PodcastEpisodeSchema>;
 export type Partner = z.infer<typeof PartnerSchema>;
 export type FamilyMember = z.infer<typeof FamilyMemberSchema>;
 export type SocialLink = z.infer<typeof SocialLinkSchema>;
+
+export const clockUsers = pgTable(
+  "clock_users",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    username: text("username").notNull(),
+    displayName: text("display_name").notNull(),
+    role: text("role").notNull().default("staff"),
+    passwordHash: text("password_hash").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    mustChangePassword: boolean("must_change_password").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("clock_users_username_idx").on(table.username)],
+);
+
+export const clockMasks = pgTable(
+  "clock_masks",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    label: text("label").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("clock_masks_label_idx").on(table.label)],
+);
+
+export const clockEntries = pgTable(
+  "clock_entries",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => clockUsers.id),
+    maskId: uuid("mask_id").references(() => clockMasks.id, {
+      onDelete: "set null",
+    }),
+    maskLabel: text("mask_label").notNull(),
+    clockInAt: timestamp("clock_in_at", { withTimezone: true }).notNull().defaultNow(),
+    clockOutAt: timestamp("clock_out_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("clock_entries_user_clock_in_idx").on(table.userId, table.clockInAt),
+    uniqueIndex("clock_entries_one_open_per_user_idx")
+      .on(table.userId)
+      .where(sql`${table.clockOutAt} is null`),
+  ],
+);
+
+export const clockSessions = pgTable(
+  "clock_sessions",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => clockUsers.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("clock_sessions_user_id_idx").on(table.userId)],
+);
+
+export type ClockUser = typeof clockUsers.$inferSelect;
+export type ClockMask = typeof clockMasks.$inferSelect;
+export type ClockEntry = typeof clockEntries.$inferSelect;

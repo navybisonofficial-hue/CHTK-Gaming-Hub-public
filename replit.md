@@ -16,7 +16,7 @@ Preferred communication style: Simple, everyday language.
 
 - **Framework**: React Native with Expo SDK 54 (New Architecture enabled)
 - **Navigation**: React Navigation v7 with bottom tabs and native stack navigators
-  - 5 main tabs: Home, Creators, Merch, Podcasts, More
+  - 6 main tabs: Home, Creators, Merch, Podcasts, Clock In, More
   - Modal screens for Partners, Family Tree, and Discord
 - **State Management**: TanStack React Query for server state
 - **Animations**: React Native Reanimated for smooth animations
@@ -27,15 +27,15 @@ Preferred communication style: Simple, everyday language.
 
 - **Runtime**: Node.js with Express.js
 - **Server Entry**: `server/index.ts` compiled with tsx in development, esbuild for production
-- **API Pattern**: All routes prefixed with `/api` (currently minimal implementation)
+- **API Pattern**: All routes prefixed with `/api`; clock-in endpoints require staff accounts and administrator roles
 - **CORS**: Dynamic origin handling for Replit domains
-- **Storage**: In-memory storage with interface abstraction (`IStorage`) for easy database migration
+- **Storage**: Clock-in accounts, sessions, masks, and time records are stored in PostgreSQL
 
 ### Data Layer
 
 - **ORM**: Drizzle ORM configured for PostgreSQL (schema in `shared/schema.ts`)
 - **Validation**: Zod schemas for runtime type validation
-- **Current State**: Using mock data in `client/lib/mockData.ts`; database not yet connected
+- **Current State**: Gaming content uses mock data in `client/lib/mockData.ts`; clock-in data is stored in PostgreSQL
 - **Schema Types**: LiveStream, Creator, MerchProduct, PodcastEpisode, Partner, FamilyMember, SocialLink
 
 ### Project Structure
@@ -74,6 +74,14 @@ migrations/       # Drizzle migrations (when generated)
 
 - **PostgreSQL**: Configured via `DATABASE_URL` environment variable
 - **Drizzle Kit**: For schema migrations (`npm run db:push`)
+
+### CHTK Time Clock
+
+- The **Clock In** bottom tab supports staff sign-in, clock-in/out, and the configured clock-in choices.
+- Admins can create staff accounts, change roles, disable accounts, reset passwords, manage clock-in choices, review all records, and correct timestamps.
+- Create the first administrator in the Clock In tab with the `CHTK_ADMIN_SETUP_CODE` secret. Keep it in Replit Secrets; it is separate from the admin's account password.
+- New staff accounts must replace their temporary password at first sign-in.
+- Apply schema changes to the development database with `npm run db:push`. Replit applies the production schema when the app is published.
 
 ### Build & Development
 

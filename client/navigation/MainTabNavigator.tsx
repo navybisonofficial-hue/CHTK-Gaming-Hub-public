@@ -8,6 +8,7 @@ import CreatorsScreen from "@/screens/CreatorsScreen";
 import MerchScreen from "@/screens/MerchScreen";
 import PodcastsScreen from "@/screens/PodcastsScreen";
 import MoreScreen from "@/screens/MoreScreen";
+import ClockInScreen from "@/screens/ClockInScreen";
 import { useTheme } from "@/hooks/useTheme";
 import { HeaderTitle } from "@/components/HeaderTitle";
 
@@ -16,6 +17,7 @@ export type MainTabParamList = {
   CreatorsTab: undefined;
   MerchTab: undefined;
   PodcastsTab: undefined;
+  ClockInTab: undefined;
   MoreTab: undefined;
 };
 
@@ -103,6 +105,17 @@ export default function MainTabNavigator() {
           headerTitle: "Podcasts",
           tabBarIcon: ({ color, size }) => (
             <Feather name="headphones" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tab.Screen
+        name="ClockInTab"
+        component={ClockInScreen}
+        options={{
+          title: "Clock In",
+          headerTitle: "CHTK Time Clock",
+          tabBarIcon: ({ color, size }) => (
+            <Feather name="clock" size={size} color={color} />
           ),
         }}
       />
