@@ -8,7 +8,7 @@ import CreatorsScreen from "@/screens/CreatorsScreen";
 import MerchScreen from "@/screens/MerchScreen";
 import PodcastsScreen from "@/screens/PodcastsScreen";
 import MoreScreen from "@/screens/MoreScreen";
-import ClockInScreen from "@/screens/ClockInScreen";
+import WebsiteClockScreen from "@/screens/WebsiteClockScreen";
 import { useTheme } from "@/hooks/useTheme";
 import { HeaderTitle } from "@/components/HeaderTitle";
 
@@ -110,7 +110,7 @@ export default function MainTabNavigator() {
       />
       <Tab.Screen
         name="ClockInTab"
-        component={ClockInScreen}
+        component={WebsiteClockScreen}
         options={{
           title: "Clock In",
           headerTitle: "CHTK Time Clock",

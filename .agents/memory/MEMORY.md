@@ -1,1 +1,2 @@
 - [Audit actor snapshots](audit-actor-snapshots.md) — keep immutable operator identity with each audit event, not only a link to the current account.
+- [Post-merge setup](post-merge-setup.md) — keep schema sync non-forced and avoid static export scripts that assume the preview’s occupied port.
