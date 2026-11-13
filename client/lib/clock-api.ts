@@ -79,3 +79,25 @@ export async function clockRequest<T>(
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
+
+export async function clockRequestText(
+  path: string,
+  token?: string,
+): Promise<string> {
+  const url = new URL(`/api/clock${path}`, getApiUrl());
+  const response = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (!response.ok) {
+    let message = response.statusText || "Request failed.";
+    try {
+      const payload = await response.json();
+      if (typeof payload.error === "string") message = payload.error;
+    } catch {
+      // Keep the HTTP status text if the server did not return JSON.
+    }
+    throw new Error(message);
+  }
+  return response.text();
+}

@@ -37,6 +37,19 @@ function sendError(res: Response, status: number, message: string) {
   return res.status(status).json({ error: message });
 }
 
+function isIsoDateTime(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
+    return false;
+  }
+  const date = new Date(value);
+  return !Number.isNaN(date.getTime()) && date.toISOString() === value;
+}
+
+function csvCell(value: string) {
+  const safeValue = /^[\s=+\-@]/.test(value) ? `'${value}` : value;
+  return `"${safeValue.replace(/"/g, '""')}"`;
+}
+
 function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -347,6 +360,26 @@ export function registerClockRoutes(app: Express) {
   app.get("/api/clock/entries", requireAuth, async (req: AuthRequest, res) => {
     const all = req.query.all === "true" && req.clockUser!.role === "admin";
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
+    const startAt = req.query.startAt;
+    const endBefore = req.query.endBefore;
+    const dateFiltered = startAt !== undefined || endBefore !== undefined;
+    if (dateFiltered && req.clockUser!.role !== "admin") {
+      return sendError(res, 403, "Administrator access is required to filter all time records.");
+    }
+    if ((startAt !== undefined && !isIsoDateTime(startAt)) || (endBefore !== undefined && !isIsoDateTime(endBefore))) {
+      return sendError(res, 400, "The time-record date range is invalid.");
+    }
+    if (startAt && endBefore && new Date(startAt as string) >= new Date(endBefore as string)) {
+      return sendError(res, 400, "The date-range start must be earlier than its end.");
+    }
+    const parameters: (boolean | string | number | null)[] = [
+      all,
+      req.clockUser!.id,
+      startAt ?? null,
+      endBefore ?? null,
+    ];
+    const limitClause = dateFiltered ? "" : "LIMIT $5";
+    if (!dateFiltered) parameters.push(limit);
     try {
       const { rows } = await pool.query(
         `SELECT e.id, e.user_id AS "userId", u.display_name AS "displayName",
@@ -354,12 +387,66 @@ export function registerClockRoutes(app: Express) {
                 e.clock_in_at AS "clockInAt", e.clock_out_at AS "clockOutAt"
          FROM clock_entries e JOIN clock_users u ON u.id = e.user_id
          WHERE ($1::boolean OR e.user_id = $2)
-         ORDER BY e.clock_in_at DESC LIMIT $3`,
-        [all, req.clockUser!.id, limit],
+           AND ($3::timestamptz IS NULL OR e.clock_in_at >= $3::timestamptz)
+           AND ($4::timestamptz IS NULL OR e.clock_in_at < $4::timestamptz)
+         ORDER BY e.clock_in_at DESC
+         ${limitClause}`,
+        parameters,
       );
       res.json(rows);
     } catch {
       sendError(res, 500, "Unable to load time records.");
+    }
+  });
+
+  app.get("/api/clock/entries/export.csv", requireAuth, requireAdmin, async (req, res) => {
+    const { startAt, endBefore } = req.query;
+    if (!isIsoDateTime(startAt) || !isIsoDateTime(endBefore)) {
+      return sendError(res, 400, "Choose a valid start and end date before exporting.");
+    }
+    if (new Date(startAt) >= new Date(endBefore)) {
+      return sendError(res, 400, "The date-range start must be earlier than its end.");
+    }
+    try {
+      const { rows } = await pool.query<{
+        displayName: string;
+        maskLabel: string;
+        clockInAt: Date;
+        clockOutAt: Date | null;
+      }>(
+        `SELECT u.display_name AS "displayName", e.mask_label AS "maskLabel",
+                e.clock_in_at AS "clockInAt", e.clock_out_at AS "clockOutAt"
+         FROM clock_entries e JOIN clock_users u ON u.id = e.user_id
+         WHERE e.clock_in_at >= $1::timestamptz
+           AND e.clock_in_at < $2::timestamptz
+         ORDER BY e.clock_in_at ASC, u.display_name ASC`,
+        [startAt, endBefore],
+      );
+      const header = ["Staff", "Mask", "Clock-in (UTC)", "Clock-out (UTC)", "Duration (hours)"];
+      const records = rows.map((entry) => {
+        const clockIn = new Date(entry.clockInAt);
+        const clockOut = entry.clockOutAt ? new Date(entry.clockOutAt) : null;
+        const durationHours = clockOut
+          ? ((clockOut.getTime() - clockIn.getTime()) / 3_600_000).toFixed(2)
+          : "";
+        return [
+          entry.displayName,
+          entry.maskLabel,
+          clockIn.toISOString(),
+          clockOut?.toISOString() ?? "",
+          durationHours,
+        ];
+      });
+      const csv = [header, ...records]
+        .map((row) => row.map((cell) => csvCell(cell)).join(","))
+        .join("\r\n");
+      res
+        .status(200)
+        .type("text/csv")
+        .set("Content-Disposition", 'attachment; filename="payroll-records.csv"')
+        .send(csv);
+    } catch {
+      sendError(res, 500, "Unable to export time records.");
     }
   });
 

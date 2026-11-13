@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,12 +12,15 @@ import { Feather } from "@expo/vector-icons";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Sharing from "expo-sharing";
 
 import { ThemedText } from "@/components/ThemedText";
 import { BorderRadius, Colors, Spacing } from "@/constants/theme";
 import { useTheme } from "@/hooks/useTheme";
 import {
   clockRequest,
+  clockRequestText,
   type ClockEntry,
   type ClockEntryChange,
   type ClockMask,
@@ -42,6 +46,65 @@ function elapsed(start: string, end?: string | null) {
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
   return `${hours}h ${minutes.toString().padStart(2, "0")}m`;
+}
+
+function localDateBoundary(value: string, dayOffset = 0) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  if (year < 1000 || year > 9998) return null;
+  const selectedDay = new Date(year, month - 1, day);
+  if (
+    selectedDay.getFullYear() !== year ||
+    selectedDay.getMonth() !== month - 1 ||
+    selectedDay.getDate() !== day
+  ) {
+    return null;
+  }
+  try {
+    return new Date(year, month - 1, day + dayOffset).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+function payrollPeriodBounds(from: string, through: string) {
+  const startAt = localDateBoundary(from);
+  const endDate = localDateBoundary(through);
+  const endBefore = localDateBoundary(through, 1);
+  if (!startAt || !endDate || !endBefore || from > through) {
+    throw new Error("Enter a valid start and end date in YYYY-MM-DD format.");
+  }
+  return { startAt, endBefore };
+}
+
+async function downloadPayrollCsv(csv: string, filename: string) {
+  const contents = `\uFEFF${csv}`;
+  if (Platform.OS === "web") {
+    const blob = new Blob([contents], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+
+  if (!FileSystem.cacheDirectory) throw new Error("Unable to create the payroll export file.");
+  const fileUri = `${FileSystem.cacheDirectory}${filename}`;
+  await FileSystem.writeAsStringAsync(fileUri, contents, {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
+  if (!(await Sharing.isAvailableAsync())) {
+    throw new Error("File sharing is not available on this device.");
+  }
+  await Sharing.shareAsync(fileUri, {
+    dialogTitle: "Export payroll records",
+    mimeType: "text/csv",
+    UTI: "public.comma-separated-values-text",
+  });
 }
 
 function Field({
@@ -102,6 +165,9 @@ export default function ClockInScreen() {
   const [masks, setMasks] = useState<ClockMask[]>([]);
   const [entries, setEntries] = useState<ClockEntry[]>([]);
   const [users, setUsers] = useState<ClockUser[]>([]);
+  const [recordStartDate, setRecordStartDate] = useState("");
+  const [recordEndDate, setRecordEndDate] = useState("");
+  const [appliedRecordRange, setAppliedRecordRange] = useState<{ from: string; through: string } | null>(null);
   const [selectedMask, setSelectedMask] = useState("");
   const [newMask, setNewMask] = useState("");
   const [newStaffName, setNewStaffName] = useState("");
@@ -124,10 +190,21 @@ export default function ClockInScreen() {
   );
   const admin = session?.user.role === "admin";
 
-  const loadDashboard = useCallback(async (token: string, role: ClockUser["role"]) => {
+  const loadDashboard = useCallback(async (
+    token: string,
+    role: ClockUser["role"],
+    range?: { startAt: string; endBefore: string },
+  ) => {
+    const entryParams = new URLSearchParams();
+    entryParams.set("limit", role === "admin" ? "100" : "30");
+    if (role === "admin") entryParams.set("all", "true");
+    if (range) {
+      entryParams.set("startAt", range.startAt);
+      entryParams.set("endBefore", range.endBefore);
+    }
     const [availableMasks, recentEntries] = await Promise.all([
       clockRequest<ClockMask[]>(`/masks${role === "admin" ? "?all=true" : ""}`, token),
-      clockRequest<ClockEntry[]>(`/entries${role === "admin" ? "?all=true&limit=100" : "?limit=30"}`, token),
+      clockRequest<ClockEntry[]>(`/entries?${entryParams.toString()}`, token),
     ]);
     setMasks(availableMasks);
     setEntries(recentEntries);
@@ -213,7 +290,47 @@ export default function ClockInScreen() {
       await loadDashboard(updated.token, updated.user.role);
     });
 
-  const refresh = () => loadDashboard(session!.token, session!.user.role);
+  const refresh = () => {
+    const range = appliedRecordRange
+      ? payrollPeriodBounds(appliedRecordRange.from, appliedRecordRange.through)
+      : undefined;
+    return loadDashboard(session!.token, session!.user.role, range);
+  };
+
+  const applyRecordPeriod = () =>
+    run(async () => {
+      const from = recordStartDate.trim();
+      const through = recordEndDate.trim();
+      const range = payrollPeriodBounds(from, through);
+      await loadDashboard(session!.token, session!.user.role, range);
+      setAppliedRecordRange({ from, through });
+    });
+
+  const clearRecordPeriod = () =>
+    run(async () => {
+      setRecordStartDate("");
+      setRecordEndDate("");
+      setAppliedRecordRange(null);
+      await loadDashboard(session!.token, session!.user.role);
+    });
+
+  const exportPayrollPeriod = () =>
+    run(async () => {
+      if (!appliedRecordRange) return;
+      const { startAt, endBefore } = payrollPeriodBounds(
+        appliedRecordRange.from,
+        appliedRecordRange.through,
+      );
+      const params = new URLSearchParams({ startAt, endBefore });
+      const csv = await clockRequestText(
+        `/entries/export.csv?${params.toString()}`,
+        session!.token,
+      );
+      await downloadPayrollCsv(
+        csv,
+        `payroll-records-${appliedRecordRange.from}-${appliedRecordRange.through}.csv`,
+      );
+    });
 
   const clockIn = () =>
     run(async () => {
@@ -234,6 +351,9 @@ export default function ClockInScreen() {
       setMasks([]);
       setEntries([]);
       setUsers([]);
+      setRecordStartDate("");
+      setRecordEndDate("");
+      setAppliedRecordRange(null);
       setScreenStatus("login");
     });
 
@@ -321,6 +441,11 @@ export default function ClockInScreen() {
   };
 
   const panelStyle = { backgroundColor: theme.backgroundDefault };
+  const recordPeriodApplied = Boolean(
+    appliedRecordRange &&
+    appliedRecordRange.from === recordStartDate.trim() &&
+    appliedRecordRange.through === recordEndDate.trim(),
+  );
 
   if (screenStatus === "checking") {
     return (
@@ -488,9 +613,71 @@ export default function ClockInScreen() {
 
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
-          <ThemedText type="h4">{admin ? "Recent time records" : "Your recent time"}</ThemedText>
+          <ThemedText type="h4">
+            {admin ? (appliedRecordRange ? "Time records" : "Recent time records") : "Your recent time"}
+          </ThemedText>
           <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>{entries.length} shown</ThemedText>
         </View>
+        {admin ? (
+          <View style={[styles.filterPanel, { backgroundColor: theme.backgroundDefault }]}>
+            <ThemedText style={{ fontWeight: "700" }}>Payroll period</ThemedText>
+            <View style={styles.dateFilterRow}>
+              <View style={styles.dateFilterField}>
+                <Field
+                  label="Start date"
+                  value={recordStartDate}
+                  onChangeText={setRecordStartDate}
+                  placeholder="YYYY-MM-DD"
+                  theme={theme}
+                />
+              </View>
+              <View style={styles.dateFilterField}>
+                <Field
+                  label="End date"
+                  value={recordEndDate}
+                  onChangeText={setRecordEndDate}
+                  placeholder="YYYY-MM-DD"
+                  theme={theme}
+                />
+              </View>
+            </View>
+            <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>
+              Dates use your device’s local time.
+            </ThemedText>
+            {appliedRecordRange && !recordPeriodApplied ? (
+              <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>
+                Dates changed. Apply the period to update records and export.
+              </ThemedText>
+            ) : null}
+            <View style={styles.rowActions}>
+              <ActionButton
+                label="Apply period"
+                icon="filter"
+                onPress={applyRecordPeriod}
+                busy={busy}
+                disabled={busy}
+              />
+              <Pressable
+                onPress={() => void clearRecordPeriod()}
+                accessibilityRole="button"
+                accessibilityLabel="Clear payroll period"
+                style={styles.inlineAction}
+                disabled={busy}
+              >
+                <ThemedText style={{ color: Colors.dark.secondary, fontWeight: "600" }}>Clear</ThemedText>
+              </Pressable>
+            </View>
+            {recordPeriodApplied ? (
+              <ActionButton
+                label="Export CSV"
+                icon="download"
+                onPress={exportPayrollPeriod}
+                busy={busy}
+                disabled={busy}
+              />
+            ) : null}
+          </View>
+        ) : null}
         {entries.length ? entries.map((entry) => (
           <View key={entry.id} style={[styles.entryCard, { backgroundColor: theme.backgroundDefault }]}>
             <View style={styles.entryTop}>
@@ -755,6 +942,9 @@ const styles = StyleSheet.create({
   smallIconButton: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   section: { gap: Spacing.md },
   sectionHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  filterPanel: { borderRadius: BorderRadius.md, padding: Spacing.md, gap: Spacing.sm },
+  dateFilterRow: { flexDirection: "row", gap: Spacing.sm },
+  dateFilterField: { flex: 1, minWidth: 120 },
   entryCard: { borderRadius: BorderRadius.md, padding: Spacing.md, gap: Spacing.sm },
   entryTop: { flexDirection: "row", gap: Spacing.sm, alignItems: "center" },
   historyPanel: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: Spacing.sm, gap: Spacing.sm },
