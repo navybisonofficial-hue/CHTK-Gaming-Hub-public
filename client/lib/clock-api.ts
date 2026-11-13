@@ -27,6 +27,23 @@ export interface ClockEntry {
   clockOutAt: string | null;
 }
 
+export interface ClockEntryChange {
+  id: string;
+  entryId: string;
+  adminId: string | null;
+  adminUsername: string;
+  adminDisplayName: string;
+  beforeValues: Pick<
+    ClockEntry,
+    "clockInAt" | "clockOutAt" | "maskId" | "maskLabel"
+  >;
+  afterValues: Pick<
+    ClockEntry,
+    "clockInAt" | "clockOutAt" | "maskId" | "maskLabel"
+  >;
+  changedAt: string;
+}
+
 export interface ClockSession {
   token: string;
   expiresAt: string;

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import type { Express, NextFunction, Request, Response } from "express";
-import type { QueryResultRow } from "pg";
+import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "./clockStorage";
 
 const DEFAULT_MASKS = [
@@ -363,6 +363,24 @@ export function registerClockRoutes(app: Express) {
     }
   });
 
+  app.get("/api/clock/entries/:id/history", requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT c.id, c.entry_id AS "entryId", c.admin_id AS "adminId",
+                c.admin_username AS "adminUsername", c.admin_display_name AS "adminDisplayName",
+                c.before_values AS "beforeValues", c.after_values AS "afterValues",
+                c.changed_at AS "changedAt"
+         FROM clock_entry_changes c
+         WHERE c.entry_id = $1
+         ORDER BY c.changed_at DESC`,
+        [req.params.id],
+      );
+      res.json(rows);
+    } catch {
+      sendError(res, 500, "Unable to load time-record history.");
+    }
+  });
+
   app.get("/api/clock/users", requireAuth, requireAdmin, async (_req, res) => {
     try {
       const { rows } = await pool.query<UserRow>(
@@ -449,7 +467,7 @@ export function registerClockRoutes(app: Express) {
     }
   });
 
-  app.patch("/api/clock/entries/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/clock/entries/:id", requireAuth, requireAdmin, async (req: AuthRequest, res) => {
     const { clockInAt, clockOutAt, maskId } = req.body || {};
     const parseDate = (value: unknown) => {
       if (value === null) return null;
@@ -460,44 +478,111 @@ export function registerClockRoutes(app: Express) {
     const clockOut = clockOutAt === undefined ? undefined : parseDate(clockOutAt);
     if (clockInAt !== undefined && !clockIn) return sendError(res, 400, "Clock-in time is invalid.");
     if (clockOutAt !== undefined && clockOutAt !== null && !clockOut) return sendError(res, 400, "Clock-out time is invalid.");
+    if (maskId !== undefined && (typeof maskId !== "string" || !maskId)) {
+      return sendError(res, 400, "Clock-in choice is invalid.");
+    }
+    let client: PoolClient | undefined;
+    let transactionStarted = false;
+    let clientReleased = false;
     try {
-      const current = await pool.query<{ clockInAt: Date; clockOutAt: Date | null }>(
-        `SELECT clock_in_at AS "clockInAt", clock_out_at AS "clockOutAt"
-         FROM clock_entries WHERE id = $1`,
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transactionStarted = true;
+      const current = await client.query<{
+        clockInAt: Date;
+        clockOutAt: Date | null;
+        maskId: string | null;
+        maskLabel: string;
+      }>(
+        `SELECT clock_in_at AS "clockInAt", clock_out_at AS "clockOutAt",
+                mask_id AS "maskId", mask_label AS "maskLabel"
+         FROM clock_entries WHERE id = $1 FOR UPDATE`,
         [req.params.id],
       );
-      if (!current.rows[0]) return sendError(res, 404, "Time record not found.");
-      const finalClockIn = clockIn || current.rows[0].clockInAt;
-      const finalClockOut = clockOutAt === undefined ? current.rows[0].clockOutAt : clockOut;
+      const before = current.rows[0];
+      if (!before) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+        return sendError(res, 404, "Time record not found.");
+      }
+
+      const finalClockIn = clockIn instanceof Date ? clockIn : before.clockInAt;
+      const finalClockOut = clockOutAt === undefined ? before.clockOutAt : clockOut;
       if (finalClockOut && finalClockOut <= finalClockIn) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
         return sendError(res, 400, "Clock-out must be later than clock-in.");
       }
-      const { rows } = await pool.query(
-        `UPDATE clock_entries e
-         SET clock_in_at = COALESCE($1, e.clock_in_at),
-             clock_out_at = CASE WHEN $2::boolean THEN $3::timestamptz ELSE e.clock_out_at END,
-             mask_id = CASE WHEN $4::boolean THEN (SELECT id FROM clock_masks WHERE id = $5) ELSE e.mask_id END,
-             mask_label = CASE WHEN $4::boolean THEN (SELECT label FROM clock_masks WHERE id = $5) ELSE e.mask_label END,
+
+      let finalMaskId = before.maskId;
+      let finalMaskLabel = before.maskLabel;
+      if (maskId !== undefined) {
+        const selectedMask = await client.query<{ id: string; label: string }>(
+          "SELECT id, label FROM clock_masks WHERE id = $1",
+          [maskId],
+        );
+        if (!selectedMask.rows[0]) {
+          await client.query("ROLLBACK");
+          transactionStarted = false;
+          return sendError(res, 404, "Time record or selected choice not found.");
+        }
+        finalMaskId = selectedMask.rows[0].id;
+        finalMaskLabel = selectedMask.rows[0].label;
+      }
+
+      const { rows } = await client.query(
+        `UPDATE clock_entries
+         SET clock_in_at = $1, clock_out_at = $2, mask_id = $3, mask_label = $4,
              updated_at = NOW()
-         WHERE e.id = $6 AND ($4::boolean = false OR EXISTS (SELECT 1 FROM clock_masks WHERE id = $5))
-         RETURNING e.id, e.mask_label AS "maskLabel", e.clock_in_at AS "clockInAt",
-                   e.clock_out_at AS "clockOutAt"`,
+         WHERE id = $5
+         RETURNING id, user_id AS "userId", mask_id AS "maskId", mask_label AS "maskLabel",
+                   clock_in_at AS "clockInAt", clock_out_at AS "clockOutAt"`,
+        [finalClockIn, finalClockOut, finalMaskId, finalMaskLabel, req.params.id],
+      );
+      const after = rows[0];
+      await client.query(
+        `INSERT INTO clock_entry_changes
+           (entry_id, admin_id, admin_username, admin_display_name, before_values, after_values)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)`,
         [
-          clockIn ?? null,
-          clockOutAt !== undefined,
-          clockOut ?? null,
-          maskId !== undefined,
-          maskId ?? null,
           req.params.id,
+          req.clockUser!.id,
+          req.clockUser!.username,
+          req.clockUser!.displayName,
+          JSON.stringify({
+            clockInAt: before.clockInAt.toISOString(),
+            clockOutAt: before.clockOutAt?.toISOString() ?? null,
+            maskId: before.maskId,
+            maskLabel: before.maskLabel,
+          }),
+          JSON.stringify({
+            clockInAt: after.clockInAt.toISOString(),
+            clockOutAt: after.clockOutAt?.toISOString() ?? null,
+            maskId: after.maskId,
+            maskLabel: after.maskLabel,
+          }),
         ],
       );
-      if (!rows[0]) return sendError(res, 404, "Time record or selected choice not found.");
-      res.json(rows[0]);
+      await client.query("COMMIT");
+      transactionStarted = false;
+      res.json(after);
     } catch (error) {
+      if (client && transactionStarted) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          client.release(error instanceof Error ? error : true);
+          clientReleased = true;
+          return sendError(res, 500, "Unable to correct time record.");
+        }
+        transactionStarted = false;
+      }
       if ((error as { code?: string }).code === "23505") {
         return sendError(res, 409, "This correction would create another active time record.");
       }
       sendError(res, 500, "Unable to correct time record.");
+    } finally {
+      if (client && !clientReleased) client.release();
     }
   });
 }

@@ -3,6 +3,7 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -161,6 +162,27 @@ export const clockEntries = pgTable(
   ],
 );
 
+export const clockEntryChanges = pgTable(
+  "clock_entry_changes",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    entryId: uuid("entry_id")
+      .notNull()
+      .references(() => clockEntries.id, { onDelete: "cascade" }),
+    adminId: uuid("admin_id").references(() => clockUsers.id, { onDelete: "set null" }),
+    adminUsername: text("admin_username").notNull(),
+    adminDisplayName: text("admin_display_name").notNull(),
+    beforeValues: jsonb("before_values")
+      .$type<{ clockInAt: string; clockOutAt: string | null; maskId: string | null; maskLabel: string }>()
+      .notNull(),
+    afterValues: jsonb("after_values")
+      .$type<{ clockInAt: string; clockOutAt: string | null; maskId: string | null; maskLabel: string }>()
+      .notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("clock_entry_changes_entry_changed_idx").on(table.entryId, table.changedAt)],
+);
+
 export const clockSessions = pgTable(
   "clock_sessions",
   {
@@ -177,3 +199,4 @@ export const clockSessions = pgTable(
 export type ClockUser = typeof clockUsers.$inferSelect;
 export type ClockMask = typeof clockMasks.$inferSelect;
 export type ClockEntry = typeof clockEntries.$inferSelect;
+export type ClockEntryChange = typeof clockEntryChanges.$inferSelect;

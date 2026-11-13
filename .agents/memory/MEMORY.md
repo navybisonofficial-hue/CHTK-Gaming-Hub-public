@@ -1,0 +1,1 @@
+- [Audit actor snapshots](audit-actor-snapshots.md) — keep immutable operator identity with each audit event, not only a link to the current account.

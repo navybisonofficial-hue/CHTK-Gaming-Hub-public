@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -18,6 +18,7 @@ import { useTheme } from "@/hooks/useTheme";
 import {
   clockRequest,
   type ClockEntry,
+  type ClockEntryChange,
   type ClockMask,
   type ClockSession,
   type ClockUser,
@@ -112,6 +113,10 @@ export default function ClockInScreen() {
   const [editClockIn, setEditClockIn] = useState("");
   const [editClockOut, setEditClockOut] = useState("");
   const [editMaskId, setEditMaskId] = useState("");
+  const [historyEntryId, setHistoryEntryId] = useState<string | null>(null);
+  const [entryHistory, setEntryHistory] = useState<ClockEntryChange[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const historyRequestId = useRef(0);
 
   const activeEntry = useMemo(
     () => entries.find((entry) => entry.userId === session?.user.id && !entry.clockOutAt),
@@ -275,14 +280,45 @@ export default function ClockInScreen() {
   const saveEntry = () =>
     run(async () => {
       if (!editingEntry) return;
+      const savedEntryId = editingEntry.id;
       await clockRequest(`/entries/${editingEntry.id}`, session!.token, "PATCH", {
         clockInAt: editClockIn,
         clockOutAt: editClockOut.trim() ? editClockOut : null,
         ...(editMaskId ? { maskId: editMaskId } : {}),
       });
       setEditingEntry(null);
+      if (historyEntryId === savedEntryId) {
+        historyRequestId.current += 1;
+        setHistoryEntryId(null);
+        setEntryHistory([]);
+        setHistoryLoading(false);
+      }
       await refresh();
     });
+
+  const toggleEntryHistory = async (entryId: string) => {
+    if (historyEntryId === entryId) {
+      historyRequestId.current += 1;
+      setHistoryEntryId(null);
+      setHistoryLoading(false);
+      return;
+    }
+    const requestId = ++historyRequestId.current;
+    setHistoryEntryId(entryId);
+    setEntryHistory([]);
+    setHistoryLoading(true);
+    setError("");
+    try {
+      const history = await clockRequest<ClockEntryChange[]>(`/entries/${entryId}/history`, session!.token);
+      if (historyRequestId.current === requestId) setEntryHistory(history);
+    } catch (requestError) {
+      if (historyRequestId.current === requestId) {
+        setError(requestError instanceof Error ? requestError.message : "Unable to load time-record history.");
+      }
+    } finally {
+      if (historyRequestId.current === requestId) setHistoryLoading(false);
+    }
+  };
 
   const panelStyle = { backgroundColor: theme.backgroundDefault };
 
@@ -470,10 +506,49 @@ export default function ClockInScreen() {
               {formatDate(entry.clockInAt)} — {entry.clockOutAt ? formatDate(entry.clockOutAt) : "Still clocked in"}
             </ThemedText>
             {admin ? (
-              <Pressable onPress={() => startEditing(entry)} style={styles.inlineAction} accessibilityRole="button">
-                <Feather name="edit-2" size={14} color={Colors.dark.secondary} />
-                <ThemedText style={{ color: Colors.dark.secondary, fontWeight: "600" }}>Correct record</ThemedText>
-              </Pressable>
+              <>
+                <View style={styles.rowActions}>
+                  <Pressable onPress={() => startEditing(entry)} style={styles.inlineAction} accessibilityRole="button" accessibilityLabel="Correct time record">
+                    <Feather name="edit-2" size={14} color={Colors.dark.secondary} />
+                    <ThemedText style={{ color: Colors.dark.secondary, fontWeight: "600" }}>Correct record</ThemedText>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void toggleEntryHistory(entry.id)}
+                    style={styles.inlineAction}
+                    accessibilityRole="button"
+                    accessibilityLabel={historyEntryId === entry.id ? "Hide change history" : "View change history"}
+                  >
+                    <Feather name="clock" size={14} color={Colors.dark.secondary} />
+                    <ThemedText style={{ color: Colors.dark.secondary, fontWeight: "600" }}>
+                      {historyEntryId === entry.id ? "Hide history" : "Change history"}
+                    </ThemedText>
+                  </Pressable>
+                </View>
+                {historyEntryId === entry.id ? (
+                  <View style={[styles.historyPanel, { borderColor: theme.backgroundSecondary }]}>
+                    <ThemedText style={{ fontWeight: "700" }}>Administrator changes</ThemedText>
+                    {historyLoading ? (
+                      <ActivityIndicator color={Colors.dark.primary} />
+                    ) : entryHistory.length ? entryHistory.map((change) => (
+                      <View key={change.id} style={[styles.historyItem, { borderColor: theme.backgroundSecondary }]}>
+                        <ThemedText style={{ fontWeight: "600" }}>
+                          {change.adminDisplayName} · @{change.adminUsername} · {formatDate(change.changedAt)}
+                        </ThemedText>
+                        <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>
+                          Before: {formatDate(change.beforeValues.clockInAt)} — {formatDate(change.beforeValues.clockOutAt)}
+                          {" · "}{change.beforeValues.maskLabel}
+                        </ThemedText>
+                        <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>
+                          After: {formatDate(change.afterValues.clockInAt)} — {formatDate(change.afterValues.clockOutAt)}
+                          {" · "}{change.afterValues.maskLabel}
+                        </ThemedText>
+                      </View>
+                    )) : (
+                      <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>No administrator changes recorded.</ThemedText>
+                    )}
+                  </View>
+                ) : null}
+              </>
             ) : null}
           </View>
         )) : (
@@ -682,6 +757,8 @@ const styles = StyleSheet.create({
   sectionHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   entryCard: { borderRadius: BorderRadius.md, padding: Spacing.md, gap: Spacing.sm },
   entryTop: { flexDirection: "row", gap: Spacing.sm, alignItems: "center" },
+  historyPanel: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: Spacing.sm, gap: Spacing.sm },
+  historyItem: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: Spacing.sm, gap: Spacing.xs },
   emptyCard: { borderRadius: BorderRadius.md, padding: Spacing.lg },
   inlineAction: { flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: Spacing.xs },
   roleRow: { flexDirection: "row", gap: Spacing.sm },
