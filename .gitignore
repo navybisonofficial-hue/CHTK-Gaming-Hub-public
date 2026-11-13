@@ -9,6 +9,7 @@ dist/
 web-build/
 expo-env.d.ts
 /server_dist/
+/static-build/
 
 # Native
 .kotlin/
