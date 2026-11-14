@@ -1,3 +1,4 @@
 - [Audit actor snapshots](audit-actor-snapshots.md) — keep immutable operator identity with each audit event, not only a link to the current account.
 - [Post-merge setup](post-merge-setup.md) — keep schema sync non-forced and avoid static export scripts that assume the preview’s occupied port.
 - [Metro temporary logs](metro-temporary-workflow-logs.md) — exclude rotating Replit workflow-log state from Metro’s recursive watcher.
+- [Shared clock authentication](shared-clock-auth.md) — use Clerk's native Expo session and bearer requests; do not rely on WebView cookie sharing.
