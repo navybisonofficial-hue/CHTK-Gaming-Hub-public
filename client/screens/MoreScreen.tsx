@@ -1,8 +1,10 @@
 import { ScrollView, View, StyleSheet, Pressable, Linking } from "react-native";
+import { useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useBottomTabBarHeight } from "@react-navigation/bottom-tabs";
 import { Feather } from "@expo/vector-icons";
+import { useAuth, useUser } from "@clerk/expo";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 
@@ -20,7 +22,13 @@ interface MenuItemProps {
   iconColor?: string;
 }
 
-function MenuItem({ icon, label, subtitle, onPress, iconColor }: MenuItemProps) {
+function MenuItem({
+  icon,
+  label,
+  subtitle,
+  onPress,
+  iconColor,
+}: MenuItemProps) {
   const { theme } = useTheme();
 
   return (
@@ -28,16 +36,26 @@ function MenuItem({ icon, label, subtitle, onPress, iconColor }: MenuItemProps) 
       onPress={onPress}
       style={({ pressed }) => [
         styles.menuItem,
-        { backgroundColor: theme.backgroundDefault, opacity: pressed ? 0.9 : 1 },
+        {
+          backgroundColor: theme.backgroundDefault,
+          opacity: pressed ? 0.9 : 1,
+        },
       ]}
     >
-      <View style={[styles.iconContainer, { backgroundColor: iconColor || Colors.dark.primary }]}>
+      <View
+        style={[
+          styles.iconContainer,
+          { backgroundColor: iconColor || Colors.dark.primary },
+        ]}
+      >
         <Feather name={icon as any} size={20} color="#fff" />
       </View>
       <View style={styles.menuInfo}>
         <ThemedText style={{ fontWeight: "600" }}>{label}</ThemedText>
         {subtitle ? (
-          <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>{subtitle}</ThemedText>
+          <ThemedText style={{ color: theme.textSecondary, fontSize: 12 }}>
+            {subtitle}
+          </ThemedText>
         ) : null}
       </View>
       <Feather name="chevron-right" size={20} color={theme.textSecondary} />
@@ -50,12 +68,27 @@ export default function MoreScreen() {
   const headerHeight = useHeaderHeight();
   const tabBarHeight = useBottomTabBarHeight();
   const { theme } = useTheme();
-  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const navigation =
+    useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { signOut } = useAuth();
+  const { user } = useUser();
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const openDiscord = () => {
     const discord = socialLinks.find((s) => s.type === "discord");
     if (discord) {
       Linking.openURL(discord.url);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setSignOutError(null);
+    try {
+      await signOut();
+    } catch (error) {
+      setSignOutError(
+        error instanceof Error ? error.message : "Unable to sign out.",
+      );
     }
   };
 
@@ -72,7 +105,40 @@ export default function MoreScreen() {
       showsVerticalScrollIndicator={false}
     >
       <View style={styles.section}>
-        <ThemedText type="small" style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+        <ThemedText
+          type="small"
+          style={[styles.sectionTitle, { color: theme.textSecondary }]}
+        >
+          ACCOUNT
+        </ThemedText>
+        <View style={styles.menuGroup}>
+          <MenuItem
+            icon="log-out"
+            label="Sign out"
+            subtitle={
+              user?.primaryEmailAddress?.emailAddress ??
+              user?.fullName ??
+              "Signed in to CHTK"
+            }
+            onPress={() => void handleSignOut()}
+            iconColor={theme.error}
+          />
+          {signOutError ? (
+            <ThemedText
+              accessibilityRole="alert"
+              style={{ color: theme.error }}
+            >
+              {signOutError}
+            </ThemedText>
+          ) : null}
+        </View>
+      </View>
+
+      <View style={styles.section}>
+        <ThemedText
+          type="small"
+          style={[styles.sectionTitle, { color: theme.textSecondary }]}
+        >
           COMMUNITY
         </ThemedText>
         <View style={styles.menuGroup}>
@@ -94,7 +160,10 @@ export default function MoreScreen() {
       </View>
 
       <View style={styles.section}>
-        <ThemedText type="small" style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+        <ThemedText
+          type="small"
+          style={[styles.sectionTitle, { color: theme.textSecondary }]}
+        >
           ORGANIZATION
         </ThemedText>
         <View style={styles.menuGroup}>
@@ -116,7 +185,10 @@ export default function MoreScreen() {
       </View>
 
       <View style={styles.section}>
-        <ThemedText type="small" style={[styles.sectionTitle, { color: theme.textSecondary }]}>
+        <ThemedText
+          type="small"
+          style={[styles.sectionTitle, { color: theme.textSecondary }]}
+        >
           APP
         </ThemedText>
         <View style={styles.menuGroup}>
@@ -131,10 +203,22 @@ export default function MoreScreen() {
       </View>
 
       <View style={styles.footer}>
-        <ThemedText style={{ color: theme.textSecondary, fontSize: 12, textAlign: "center" }}>
+        <ThemedText
+          style={{
+            color: theme.textSecondary,
+            fontSize: 12,
+            textAlign: "center",
+          }}
+        >
           CheungTzeKeung Family Organization
         </ThemedText>
-        <ThemedText style={{ color: theme.textSecondary, fontSize: 11, textAlign: "center" }}>
+        <ThemedText
+          style={{
+            color: theme.textSecondary,
+            fontSize: 11,
+            textAlign: "center",
+          }}
+        >
           Built with passion for gaming
         </ThemedText>
       </View>
